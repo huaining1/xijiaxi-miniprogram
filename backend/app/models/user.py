@@ -25,10 +25,13 @@ class User(Base):
     wx_unionid: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
     password_hash: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     role: Mapped[str] = mapped_column(String(20), default="user", nullable=False)  # user / admin
-    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)  # active / banned
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)  # active / banned / deactivated
 
     vip_level: Mapped[int] = mapped_column(Integer, default=0, nullable=False)  # 0普通 1VIP 2SVIP
     vip_expire_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    bonus_match_quota: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    agreed_terms_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    deactivated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
@@ -71,6 +74,8 @@ class UserProfile(Base):
     pref_city: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     pref_education: Mapped[str] = mapped_column(String(32), default="", nullable=False)
     pref_desc: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    pending_profile_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    has_pending_edit: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     # 审核与认证标识（含二期预埋字段）
     profile_audit_status: Mapped[str] = mapped_column(String(20), default="pending", index=True, nullable=False)
@@ -95,7 +100,7 @@ class RealnameVerification(Base):
     real_name: Mapped[str] = mapped_column(String(64), nullable=False)
     id_card_masked: Mapped[str] = mapped_column(String(32), nullable=False)
     id_card_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
-    front_image_url: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    private_image_path: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True, nullable=False)  # pending/approved/rejected
     provider: Mapped[str] = mapped_column(String(32), default="mock", nullable=False)
     remark: Mapped[str] = mapped_column(String(255), default="", nullable=False)

@@ -1,4 +1,5 @@
 import hashlib
+import os
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -16,7 +17,9 @@ def utc_now() -> datetime:
 
 
 def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    # 测试环境降低 cost，生产与开发仍使用 12 轮 bcrypt。
+    rounds = 4 if os.environ.get("APP_ENV") == "test" or get_settings().APP_ENV == "test" else 12
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=rounds)).decode("utf-8")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:

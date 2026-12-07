@@ -5,16 +5,19 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+import app.models  # noqa: F401
 from app.api.admin import router as admin_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.discovery import router as discovery_router
 from app.api.v1.matchmaker import router as matchmaker_router
 from app.api.v1.profile import router as profile_router
+from app.api.v1.public import router as public_router
 from app.api.v1.social import router as social_router
+from app.api.v1.store import router as store_router
 from app.api.v1.vip import router as vip_router
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine
-from app.seed import ensure_base_seed
+from app.seed import seed_demo_data
 from app.ws.manager import ws_manager
 from app.ws.router import router as ws_router
 
@@ -27,7 +30,7 @@ async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
-        ensure_base_seed(db)
+        seed_demo_data(db)
     finally:
         db.close()
     await ws_manager.start()
@@ -56,9 +59,11 @@ app.mount("/uploads", StaticFiles(directory=str(upload_path)), name="uploads")
 
 # API v1
 app.include_router(auth_router, prefix="/api/v1")
+app.include_router(public_router, prefix="/api/v1")
 app.include_router(profile_router, prefix="/api/v1")
 app.include_router(discovery_router, prefix="/api/v1")
 app.include_router(social_router, prefix="/api/v1")
+app.include_router(store_router, prefix="/api/v1")
 app.include_router(vip_router, prefix="/api/v1")
 app.include_router(matchmaker_router, prefix="/api/v1")
 

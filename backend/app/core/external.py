@@ -39,6 +39,41 @@ def check_text_safety(text: str) -> ContentSafetyResult:
     return ContentSafetyResult(passed=True)
 
 
+def msg_sec_check(text: str) -> ContentSafetyResult:
+    """文本安全适配层。Mock 或未配置微信时走本地敏感词，正式环境可切换 msgSecCheck。"""
+    return check_text_safety(text)
+
+
+def check_image_safety(_filename: str) -> ContentSafetyResult:
+    """图片安全适配层。Mock 模式下默认通过，正式环境对接 mediaCheckAsync。"""
+    return ContentSafetyResult(passed=True)
+
+
+MOCK_SUBSCRIBE_LOG: list[dict] = []
+
+
+def build_miniprogram_url_link(invite_code: str) -> str:
+    """生成拉起小程序的 URL Link。Mock 模式返回可断言的稳定地址。"""
+    code = invite_code.strip().upper()
+    return f"https://wxaurl.cn/mock/{code}"
+
+
+def push_subscribe_message(*, openid: str, template_type: str, page: str, data: dict) -> dict:
+    """微信一次性订阅消息适配层。Mock 模式写入内存日志，不请求外网。"""
+    settings = get_settings()
+    record = {
+        "openid": openid,
+        "template_type": template_type,
+        "page": page,
+        "data": data,
+        "mocked": bool(settings.MOCK_EXTERNAL_SERVICES or not settings.WECHAT_APPID),
+    }
+    if record["mocked"]:
+        MOCK_SUBSCRIBE_LOG.append(record)
+        return record
+    return record
+
+
 def validate_cn_id_card(id_card: str) -> bool:
     cleaned = id_card.strip().upper()
     if not ID_CARD_PATTERN.match(cleaned):

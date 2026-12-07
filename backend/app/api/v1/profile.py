@@ -6,9 +6,9 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.deps import get_current_user
-from app.core.external import check_text_safety, validate_cn_id_card
+from app.core.external import check_image_safety, msg_sec_check, validate_cn_id_card
 from app.core.security import hash_id_card, mask_id_card
-from app.core.storage import save_uploaded_image
+from app.core.storage import save_private_image, save_uploaded_image
 from app.models.social import MatchRequest, UserRelation
 from app.models.user import RealnameVerification, User, UserProfile
 from app.schemas import ProfileUpdateRequest, RealnameSubmitRequest
@@ -20,6 +20,18 @@ from app.services.common import (
 )
 
 router = APIRouter(tags=["A-02/A-18/A-19 个人资料、主页与实名认证"])
+
+SNAPSHOT_SKIP = {"id", "user_id", "created_at", "updated_at"}
+
+
+def _clean_private_path(path: str) -> str:
+    cleaned = (path or "").replace("\\", "/").strip()
+    if not cleaned:
+        return ""
+    parts = cleaned.split("/")
+    if cleaned.startswith("/") or ":" in cleaned or any(part == ".." for part in parts):
+        raise HTTPException(status_code=400, detail="非法的证件照路径")
+    return cleaned
 
 
 @router.get("/profile/me")
@@ -40,34 +52,48 @@ def update_my_profile(
     if not profile:
         profile = UserProfile(user_id=current_user.id)
         db.add(profile)
+        db.flush()
 
-    text_fields = [payload.nickname, payload.bio, payload.pref_desc, payload.occupation]
-    for txt in text_fields:
+    for txt in (payload.nickname, payload.bio, payload.pref_desc, payload.occupation):
         if txt:
-            safety = check_text_safety(txt)
+            safety = msg_sec_check(txt)
             if not safety.passed:
                 raise HTTPException(status_code=400, detail=f"资料内容未通过安全检测：{safety.reason}")
 
     update_data = payload.model_dump(exclude_unset=True)
-    need_reaudit = False
-    audit_trigger_fields = {"nickname", "bio", "avatar_url", "photos"}
-
     if "photos" in update_data:
-        photos = update_data.pop("photos") or []
+        photos = update_data["photos"] or []
         if len(photos) > 9:
             raise HTTPException(status_code=400, detail="最多上传 9 张生活照")
-        profile.photos_json = json.dumps(photos, ensure_ascii=False)
-        need_reaudit = True
 
-    for key, val in update_data.items():
-        if key in audit_trigger_fields:
-            need_reaudit = True
-        setattr(profile, key, val)
-
-    profile.completeness_score = calc_profile_completeness(profile)
-    if need_reaudit and current_user.role != "admin":
-        profile.profile_audit_status = "pending"
-        profile.profile_audit_remark = ""
+    if profile.profile_audit_status == "approved" and current_user.role != "admin":
+        snapshot: dict = {}
+        if profile.pending_profile_json:
+            try:
+                loaded = json.loads(profile.pending_profile_json)
+                if isinstance(loaded, dict):
+                    snapshot = loaded
+            except json.JSONDecodeError:
+                snapshot = {}
+        if "photos" in update_data:
+            snapshot["photos"] = update_data.pop("photos") or []
+        for key, val in update_data.items():
+            snapshot[key] = val
+        if snapshot:
+            profile.pending_profile_json = json.dumps(snapshot, ensure_ascii=False)
+            profile.has_pending_edit = True
+    else:
+        if "photos" in update_data:
+            photos = update_data.pop("photos") or []
+            profile.photos_json = json.dumps(photos, ensure_ascii=False)
+        for key, val in update_data.items():
+            if key in SNAPSHOT_SKIP:
+                continue
+            setattr(profile, key, val)
+        profile.completeness_score = calc_profile_completeness(profile)
+        if current_user.role != "admin":
+            profile.profile_audit_status = "pending"
+            profile.profile_audit_remark = ""
 
     db.commit()
     db.refresh(profile)
@@ -90,8 +116,8 @@ def get_user_public_profile(
     if not profile:
         raise HTTPException(status_code=404, detail="用户资料不完整")
 
-    data = serialize_profile(target_user, profile, include_private=(target_user.id == current_user.id))
-
+    is_self = target_user.id == current_user.id
+    data = serialize_profile(target_user, profile, include_private=is_self, viewer=current_user)
     is_following = (
         db.query(UserRelation.id)
         .filter(
@@ -165,7 +191,7 @@ def submit_realname_verification(
         real_name=payload.real_name.strip(),
         id_card_masked=mask_id_card(payload.id_card),
         id_card_hash=id_hash,
-        front_image_url=payload.front_image_url.strip(),
+        private_image_path=_clean_private_path(payload.private_image_path),
         status="pending",
         provider="mock" if settings.MOCK_EXTERNAL_SERVICES else "third_party",
     )
@@ -183,6 +209,7 @@ def submit_realname_verification(
         "id": record.id,
         "real_name": record.real_name,
         "id_card_masked": record.id_card_masked,
+        "private_image_path": record.private_image_path,
         "status": record.status,
         "created_at": record.created_at.isoformat(),
     }
@@ -204,6 +231,7 @@ def get_realname_status(current_user: User = Depends(get_current_user), db: Sess
         "id_card_masked": latest.id_card_masked,
         "status": latest.status,
         "remark": latest.remark,
+        "has_image": bool(latest.private_image_path),
         "created_at": latest.created_at.isoformat(),
     }
 
@@ -214,6 +242,21 @@ async def upload_image(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
 ):
-    safe_subdir = subdir if subdir in ("avatars", "photos", "verify", "chat") else "photos"
+    safety = check_image_safety(file.filename or "")
+    if not safety.passed:
+        raise HTTPException(status_code=400, detail=safety.reason or "图片未通过安全检测")
+    safe_subdir = subdir if subdir in ("avatars", "photos", "chat") else "photos"
     relative_url = await save_uploaded_image(file, subdir=safe_subdir)
     return {"url": relative_url}
+
+
+@router.post("/uploads/private-idcard")
+async def upload_private_idcard(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+):
+    safety = check_image_safety(file.filename or "")
+    if not safety.passed:
+        raise HTTPException(status_code=400, detail=safety.reason or "图片未通过安全检测")
+    relative_path = await save_private_image(file, subdir="idcards")
+    return {"private_image_path": relative_path}

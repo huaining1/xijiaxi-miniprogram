@@ -6,30 +6,22 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.deps import get_approved_matchmaker, get_current_user
-from app.core.external import generate_qr_data_url
-from app.core.security import generate_code
-from app.models.commerce import (
-    CommissionLedger,
-    InviteRelation,
-    Matchmaker,
-    Withdrawal,
-)
+from app.core.external import build_miniprogram_url_link, generate_qr_data_url
+from app.core.security import generate_code, utc_now
+from app.models.commerce import CommissionLedger, InviteRelation, Matchmaker, Withdrawal
 from app.models.user import User, UserProfile
 from app.schemas import BindInviteRequest, MatchmakerApplyRequest, WithdrawalCreateRequest
 from app.services.commerce import (
     bind_invite_relation,
     compute_commission_summary,
     create_withdrawal_request,
+    matchmaker_progress,
 )
 from app.services.common import create_notification, is_vip_active
 
-router = APIRouter(prefix="/matchmaker", tags=["板块二 · 当婚介 (B-01/B-05/B-07/B-08/B-09/B-11/B-12)"])
+router = APIRouter(prefix="/matchmaker", tags=["板块二 · 当婚介"])
 
-LEVEL_NAMES = {
-    1: "热心红娘",
-    2: "线上红娘合伙人",
-    3: "实体店服务红娘合伙人",
-}
+LEVEL_NAMES = {1: "热心红娘", 2: "线上红娘合伙人", 3: "实体店服务红娘合伙人"}
 
 
 def _gen_unique_invite_code(db: Session) -> str:
@@ -38,6 +30,12 @@ def _gen_unique_invite_code(db: Session) -> str:
         if not db.query(Matchmaker.id).filter(Matchmaker.invite_code == code).first():
             return code
     return generate_code("XX", 8)
+
+
+def _protect_status(rel: InviteRelation) -> str:
+    if rel.status == "active" and rel.expire_at and rel.expire_at > utc_now():
+        return "active"
+    return "expired"
 
 
 @router.post("/apply")
@@ -52,7 +50,6 @@ def apply_matchmaker(
             raise HTTPException(status_code=400, detail="您已是认证红娘，无需重复申请")
         if existing.status == "pending":
             raise HTTPException(status_code=400, detail="您的入驻申请正在审核中")
-        # 被驳回后允许重新提交
         existing.real_name = payload.real_name.strip()
         existing.wechat_id = payload.wechat_id.strip()
         existing.city = payload.city.strip()
@@ -67,7 +64,7 @@ def apply_matchmaker(
             user_id=current_user.id,
             invite_code=_gen_unique_invite_code(db),
             level=1,
-            commission_rate=Decimal("0.1500"),
+            commission_rate=Decimal("0.1000"),
             status="pending",
             real_name=payload.real_name.strip(),
             wechat_id=payload.wechat_id.strip(),
@@ -91,6 +88,7 @@ def apply_matchmaker(
         "level": mm.level,
         "level_name": LEVEL_NAMES.get(mm.level, "热心红娘"),
         "invite_code": mm.invite_code,
+        "commission_rate": float(mm.commission_rate),
     }
 
 
@@ -103,13 +101,9 @@ def get_my_matchmaker_status(
     if not mm:
         return {"applied": False, "status": "none"}
 
-    invitee_count = (
-        db.query(InviteRelation)
-        .filter(InviteRelation.inviter_matchmaker_id == mm.id)
-        .count()
-    )
+    invitee_count = db.query(InviteRelation).filter(InviteRelation.inviter_matchmaker_id == mm.id).count()
     summary = compute_commission_summary(db, mm.id) if mm.status == "approved" else None
-    return {
+    data = {
         "applied": True,
         "id": mm.id,
         "status": mm.status,
@@ -126,22 +120,25 @@ def get_my_matchmaker_status(
         "summary": {k: float(v) for k, v in summary.items()} if summary else None,
         "approved_at": mm.approved_at.isoformat() if mm.approved_at else None,
     }
+    if mm.status == "approved":
+        data.update(matchmaker_progress(db, mm))
+    return data
 
 
 @router.get("/promo")
 def get_promo_tools(mm: Matchmaker = Depends(get_approved_matchmaker)):
-    """B-05 专属推广链接 + B-07 专属推广二维码。"""
     settings = get_settings()
-    h5_link = f"{settings.PROMO_H5_BASE_URL.rstrip('/')}/#/pages/auth/login?invite_code={mm.invite_code}&channel=link"
+    h5_link = f"{settings.PROMO_H5_BASE_URL.rstrip('/')}/promo?invite_code={mm.invite_code}&channel=h5"
     mp_path = f"pages/auth/login?invite_code={mm.invite_code}&channel=qrcode"
-    qr_target = f"{settings.PROMO_H5_BASE_URL.rstrip('/')}/#/pages/auth/login?invite_code={mm.invite_code}&channel=qrcode"
     return {
         "invite_code": mm.invite_code,
         "level_name": LEVEL_NAMES.get(mm.level, "热心红娘"),
         "commission_rate_percent": int(Decimal(mm.commission_rate) * 100),
         "promo_link": h5_link,
+        "h5_link": h5_link,
+        "url_link": build_miniprogram_url_link(mm.invite_code),
         "miniprogram_path": mp_path,
-        "qrcode_data_url": generate_qr_data_url(qr_target),
+        "qrcode_data_url": generate_qr_data_url(h5_link),
     }
 
 
@@ -162,7 +159,8 @@ def bind_invite_code(
     return {
         "bound": True,
         "inviter_matchmaker_id": rel.inviter_matchmaker_id if rel else None,
-        "channel": payload.channel,
+        "channel": rel.channel if rel else payload.channel,
+        "expire_at": rel.expire_at.isoformat() if rel and rel.expire_at else None,
     }
 
 
@@ -183,16 +181,19 @@ def list_my_invitees(
         "total": len(rows),
         "items": [
             {
-                "user_id": u.id,
-                "nickname": p.nickname if p else f"用户{u.id}",
-                "gender": p.gender if p else "",
-                "city": p.city if p else "",
-                "is_realname_verified": bool(p.is_realname_verified) if p else False,
-                "is_vip": is_vip_active(u),
+                "user_id": user.id,
+                "nickname": profile.nickname if profile else f"用户{user.id}",
+                "gender": profile.gender if profile else "",
+                "city": profile.city if profile else "",
+                "is_realname_verified": bool(profile.is_realname_verified) if profile else False,
+                "is_vip": is_vip_active(user),
                 "channel": rel.channel,
+                "status": rel.status,
+                "protect_status": _protect_status(rel),
                 "bound_at": rel.created_at.isoformat(),
+                "expire_at": rel.expire_at.isoformat() if rel.expire_at else None,
             }
-            for rel, u, p in rows
+            for rel, user, profile in rows
         ],
     }
 
@@ -214,20 +215,20 @@ def list_my_commissions(
         "summary": {k: float(v) for k, v in summary.items()},
         "items": [
             {
-                "id": l.id,
-                "order_no": l.order_no,
-                "order_type": l.order_type,
-                "buyer_user_id": l.buyer_user_id,
-                "order_amount": float(l.order_amount),
-                "commission_rate": float(l.commission_rate),
-                "commission_amount": float(l.commission_amount),
-                "level_type": l.level_type,
-                "status": l.status,
-                "freeze_until": l.freeze_until.isoformat(),
-                "settled_at": l.settled_at.isoformat() if l.settled_at else None,
-                "created_at": l.created_at.isoformat(),
+                "id": item.id,
+                "order_no": item.order_no,
+                "order_type": item.order_type,
+                "buyer_user_id": item.buyer_user_id,
+                "order_amount": float(item.order_amount),
+                "commission_rate": float(item.commission_rate),
+                "commission_amount": float(item.commission_amount),
+                "level_type": item.level_type,
+                "status": item.status,
+                "freeze_until": item.freeze_until.isoformat(),
+                "settled_at": item.settled_at.isoformat() if item.settled_at else None,
+                "created_at": item.created_at.isoformat(),
             }
-            for l in ledgers
+            for item in ledgers
         ],
     }
 
@@ -244,12 +245,14 @@ def apply_withdrawal(
         amount=payload.amount,
         channel=payload.channel,
         account_info=payload.account_info,
+        receive_qr_url=payload.receive_qr_url,
     )
     return {
         "id": wd.id,
         "withdraw_no": wd.withdraw_no,
         "amount": float(wd.amount),
         "channel": wd.channel,
+        "receive_qr_url": wd.receive_qr_url,
         "status": wd.status,
         "created_at": wd.created_at.isoformat(),
     }
@@ -270,16 +273,18 @@ def list_my_withdrawals(
     return {
         "items": [
             {
-                "id": w.id,
-                "withdraw_no": w.withdraw_no,
-                "amount": float(w.amount),
-                "channel": w.channel,
-                "account_info": w.account_info,
-                "status": w.status,
-                "audit_remark": w.audit_remark,
-                "paid_at": w.paid_at.isoformat() if w.paid_at else None,
-                "created_at": w.created_at.isoformat(),
+                "id": row.id,
+                "withdraw_no": row.withdraw_no,
+                "amount": float(row.amount),
+                "channel": row.channel,
+                "account_info": row.account_info,
+                "receive_qr_url": row.receive_qr_url,
+                "payout_proof_url": row.payout_proof_url,
+                "status": row.status,
+                "audit_remark": row.audit_remark,
+                "paid_at": row.paid_at.isoformat() if row.paid_at else None,
+                "created_at": row.created_at.isoformat(),
             }
-            for w in rows
+            for row in rows
         ]
     }

@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,11 +19,12 @@ class Settings(BaseSettings):
     WECHAT_APPSECRET: str = ""
     WECHAT_MCH_ID: str = ""
     WECHAT_API_V3_KEY: str = ""
-    WECHAT_NOTIFY_URL: str = "http://127.0.0.1:8000/api/v1/vip/wechat-notify"
+    WECHAT_NOTIFY_URL: str = "http://127.0.0.1:8000/api/v1/store/wechat-notify"
 
     COMMISSION_FREEZE_DAYS: int = 7
     PROMO_H5_BASE_URL: str = "http://localhost:5174"
     UPLOAD_DIR: str = "./data/uploads"
+    PRIVATE_UPLOAD_DIR: str = "./data/private_uploads"
     PUBLIC_BASE_URL: str = "http://127.0.0.1:8000"
 
     DEFAULT_ADMIN_PHONE: str = "13800000000"
@@ -38,6 +40,7 @@ class Settings(BaseSettings):
 
     def ensure_dirs(self) -> None:
         Path(self.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
+        Path(self.PRIVATE_UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
         if self.DATABASE_URL.startswith("sqlite:///"):
             db_path = Path(self.DATABASE_URL.replace("sqlite:///", "", 1))
             db_path.parent.mkdir(parents=True, exist_ok=True)

@@ -12,12 +12,14 @@ class RegisterRequest(BaseModel):
     nickname: str = Field(default="新用户", min_length=1, max_length=32)
     gender: Literal["male", "female"] = "female"
     invite_code: Optional[str] = None
-    channel: Literal["link", "qrcode", "poster"] = "link"
+    channel: Literal["link", "qrcode", "poster", "h5"] = "link"
+    agreed_terms: bool = False
 
 
 class LoginRequest(BaseModel):
     phone: str = Field(..., min_length=11, max_length=20)
     password: str = Field(..., min_length=6, max_length=64)
+    agreed_terms: bool = False
 
 
 class WxLoginRequest(BaseModel):
@@ -25,7 +27,8 @@ class WxLoginRequest(BaseModel):
     nickname: Optional[str] = None
     gender: Optional[Literal["male", "female"]] = None
     invite_code: Optional[str] = None
-    channel: Literal["link", "qrcode", "poster"] = "link"
+    channel: Literal["link", "qrcode", "poster", "h5"] = "link"
+    agreed_terms: bool = False
 
 
 class TokenResponse(BaseModel):
@@ -64,7 +67,7 @@ class ProfileUpdateRequest(BaseModel):
 class RealnameSubmitRequest(BaseModel):
     real_name: str = Field(..., min_length=2, max_length=32)
     id_card: str = Field(..., min_length=15, max_length=20)
-    front_image_url: str = Field(default="", max_length=255)
+    private_image_path: str = Field(default="", max_length=255)
 
 
 # ---------- Social & Chat ----------
@@ -82,6 +85,11 @@ class ChatSendRequest(BaseModel):
     content: str = Field(..., min_length=1, max_length=2000)
 
 
+class SubscribeQuotaRequest(BaseModel):
+    template_type: str = Field(default="offline_remind", min_length=1, max_length=64)
+    count: int = Field(default=1, ge=1, le=50)
+
+
 class ReportCreateRequest(BaseModel):
     target_user_id: int
     reason: str = Field(..., min_length=2, max_length=64)
@@ -90,14 +98,64 @@ class ReportCreateRequest(BaseModel):
 
 
 # ---------- VIP ----------
-class VipOrderCreateRequest(BaseModel):
+class OrderCreateRequest(BaseModel):
     plan_id: int
     pay_channel: Literal["wechat", "mock"] = "mock"
+
+
+class VipOrderCreateRequest(OrderCreateRequest):
+    pass
 
 
 class WechatNotifyRequest(BaseModel):
     order_no: str
     wx_transaction_id: str
+
+
+class RefundRequest(BaseModel):
+    remark: str = Field(default="人工标记退款", max_length=255)
+
+
+class PlanCreateRequest(BaseModel):
+    code: str = Field(..., min_length=2, max_length=32)
+    name: str = Field(..., min_length=1, max_length=64)
+    plan_type: Literal["vip", "match_pack"]
+    price: Decimal = Field(..., gt=0)
+    original_price: Decimal = Field(..., gt=0)
+    duration_days: int = Field(..., ge=1, le=3650)
+    vip_level: int = Field(default=0, ge=0, le=3)
+    daily_match_limit: int = Field(default=0, ge=0, le=999)
+    pack_count: int = Field(default=0, ge=0, le=9999)
+    benefits: list[str] = Field(default_factory=list)
+    is_active: bool = True
+    sort_order: int = 0
+
+
+class PlanUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=64)
+    price: Optional[Decimal] = Field(default=None, gt=0)
+    original_price: Optional[Decimal] = Field(default=None, gt=0)
+    duration_days: Optional[int] = Field(default=None, ge=1, le=3650)
+    vip_level: Optional[int] = Field(default=None, ge=0, le=3)
+    daily_match_limit: Optional[int] = Field(default=None, ge=0, le=999)
+    pack_count: Optional[int] = Field(default=None, ge=0, le=9999)
+    benefits: Optional[list[str]] = None
+    is_active: Optional[bool] = None
+    sort_order: Optional[int] = None
+
+
+class TierUpdateRequest(BaseModel):
+    min_amount: Optional[Decimal] = Field(default=None, ge=0)
+    max_amount: Optional[Decimal] = Field(default=None, ge=0)
+    commission_rate: Optional[Decimal] = Field(default=None, ge=0, le=1)
+
+
+class SystemConfigUpdateRequest(BaseModel):
+    configs: dict[str, str]
+
+
+class RecalcMonthlyRequest(BaseModel):
+    year_month: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}$")
 
 
 # ---------- Matchmaker ----------
@@ -110,13 +168,14 @@ class MatchmakerApplyRequest(BaseModel):
 
 class BindInviteRequest(BaseModel):
     invite_code: str = Field(..., min_length=4, max_length=24)
-    channel: Literal["link", "qrcode", "poster"] = "link"
+    channel: Literal["link", "qrcode", "poster", "h5"] = "link"
 
 
 class WithdrawalCreateRequest(BaseModel):
     amount: Decimal = Field(..., gt=Decimal("0"))
     channel: Literal["wechat", "alipay", "bank"] = "wechat"
     account_info: str = Field(..., min_length=2, max_length=200)
+    receive_qr_url: str = Field(default="", max_length=255)
 
 
 # ---------- Admin ----------
@@ -128,13 +187,14 @@ class AuditDecisionRequest(BaseModel):
 class MatchmakerAuditRequest(BaseModel):
     action: Literal["approved", "rejected"]
     level: int = Field(default=1, ge=1, le=3)
-    commission_rate: Decimal = Field(default=Decimal("0.1500"), ge=Decimal("0.1000"), le=Decimal("0.3000"))
+    commission_rate: Decimal = Field(default=Decimal("0.1000"), ge=Decimal("0.1000"), le=Decimal("0.3000"))
     remark: str = Field(default="", max_length=255)
 
 
 class WithdrawalAuditRequest(BaseModel):
     action: Literal["approved", "paid", "rejected"]
     remark: str = Field(default="", max_length=255)
+    payout_proof_url: str = Field(default="", max_length=255)
 
 
 class ReportHandleRequest(BaseModel):

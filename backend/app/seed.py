@@ -6,14 +6,21 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine
 from app.core.security import hash_password, utc_now
-from app.models.commerce import Matchmaker, VipPlan
+from app.models.commerce import CommissionTierConfig, Matchmaker, ProductPlan, SystemConfig
 from app.models.user import User, UserProfile
-from app.services.common import calc_profile_completeness
+from app.services.common import calc_profile_completeness, set_config_value
+
+LIN_BIO = (
+    "喜欢摄影、爬山和做手冲咖啡，周末常去西湖边散步。"
+    "期待遇见情绪稳定、三观合拍、愿意一起认真经营生活的另一半。"
+    "希望未来可以一起旅行、做饭、养猫，把日子过得温暖而踏实。"
+)
 
 
 def ensure_base_seed(db: Session) -> None:
-    """初始化管理员账号与默认 VIP 套餐（幂等，可重复执行）。"""
+    """初始化管理员、6 款商品、5 档阶梯与系统配置（幂等）。"""
     settings = get_settings()
+    now = utc_now()
 
     admin = db.query(User).filter(User.phone == settings.DEFAULT_ADMIN_PHONE).first()
     if not admin:
@@ -22,6 +29,8 @@ def ensure_base_seed(db: Session) -> None:
             password_hash=hash_password(settings.DEFAULT_ADMIN_PASSWORD),
             role="admin",
             status="active",
+            bonus_match_quota=0,
+            agreed_terms_at=now,
         )
         db.add(admin)
         db.flush()
@@ -41,62 +50,143 @@ def ensure_base_seed(db: Session) -> None:
         {
             "code": "VIP_MONTH",
             "name": "月度 VIP 会员",
+            "plan_type": "vip",
             "vip_level": 1,
             "duration_days": 30,
-            "price": Decimal("99.00"),
-            "original_price": Decimal("158.00"),
-            "daily_match_limit": 30,
-            "benefits": ["每日 30 次主动牵线", "VIP 尊贵标识", "优先展示在智能推荐流"],
+            "price": Decimal("68.00"),
+            "original_price": Decimal("98.00"),
+            "daily_match_limit": 25,
+            "pack_count": 0,
+            "benefits": ["每日 25 次主动牵线", "解锁完整资料", "VIP 尊贵标识", "推荐靠前曝光"],
             "sort_order": 1,
         },
         {
             "code": "VIP_QUARTER",
             "name": "季度 VIP 会员",
+            "plan_type": "vip",
             "vip_level": 1,
             "duration_days": 90,
-            "price": Decimal("239.00"),
-            "original_price": Decimal("399.00"),
-            "daily_match_limit": 30,
-            "benefits": ["每日 30 次主动牵线", "VIP 尊贵标识", "红娘牵线优先响应", "省 160 元"],
+            "price": Decimal("168.00"),
+            "original_price": Decimal("294.00"),
+            "daily_match_limit": 25,
+            "pack_count": 0,
+            "benefits": ["含月卡全部特权", "每日 25 次主动牵线", "红娘牵线优先响应"],
             "sort_order": 2,
         },
         {
             "code": "SVIP_YEAR",
             "name": "年度尊享 SVIP",
+            "plan_type": "vip",
             "vip_level": 2,
             "duration_days": 365,
-            "price": Decimal("699.00"),
-            "original_price": Decimal("1299.00"),
+            "price": Decimal("498.00"),
+            "original_price": Decimal("998.00"),
             "daily_match_limit": 50,
-            "benefits": ["全年无限次畅聊", "每日 50 次主动牵线", "专属红娘 1v1 咨询优先", "线下活动优先名额"],
+            "pack_count": 0,
+            "benefits": ["含季卡全部特权", "每日 50 次主动牵线", "线下活动优先名额"],
             "sort_order": 3,
         },
+        {
+            "code": "PACK_5",
+            "name": "破冰体验次卡",
+            "plan_type": "match_pack",
+            "vip_level": 0,
+            "duration_days": 30,
+            "price": Decimal("19.90"),
+            "original_price": Decimal("19.90"),
+            "daily_match_limit": 0,
+            "pack_count": 5,
+            "benefits": ["5 次牵线", "30 天有效", "适合首单体验"],
+            "sort_order": 4,
+        },
+        {
+            "code": "PACK_15",
+            "name": "缘分畅聊次卡",
+            "plan_type": "match_pack",
+            "vip_level": 0,
+            "duration_days": 90,
+            "price": Decimal("49.00"),
+            "original_price": Decimal("49.00"),
+            "daily_match_limit": 0,
+            "pack_count": 15,
+            "benefits": ["15 次牵线", "90 天有效"],
+            "sort_order": 5,
+        },
+        {
+            "code": "PACK_40",
+            "name": "尊享多次卡",
+            "plan_type": "match_pack",
+            "vip_level": 0,
+            "duration_days": 180,
+            "price": Decimal("99.00"),
+            "original_price": Decimal("99.00"),
+            "daily_match_limit": 0,
+            "pack_count": 40,
+            "benefits": ["40 次牵线", "180 天有效"],
+            "sort_order": 6,
+        },
     ]
-
     for item in default_plans:
-        exists = db.query(VipPlan).filter(VipPlan.code == item["code"]).first()
-        if not exists:
-            db.add(
-                VipPlan(
-                    code=item["code"],
-                    name=item["name"],
-                    vip_level=item["vip_level"],
-                    duration_days=item["duration_days"],
-                    price=item["price"],
-                    original_price=item["original_price"],
-                    daily_match_limit=item["daily_match_limit"],
-                    benefits_json=json.dumps(item["benefits"], ensure_ascii=False),
-                    is_active=True,
-                    sort_order=item["sort_order"],
-                )
+        exists = db.query(ProductPlan).filter(ProductPlan.code == item["code"]).first()
+        if exists:
+            continue
+        db.add(
+            ProductPlan(
+                code=item["code"],
+                name=item["name"],
+                plan_type=item["plan_type"],
+                vip_level=item["vip_level"],
+                duration_days=item["duration_days"],
+                price=item["price"],
+                original_price=item["original_price"],
+                daily_match_limit=item["daily_match_limit"],
+                pack_count=item["pack_count"],
+                benefits_json=json.dumps(item["benefits"], ensure_ascii=False),
+                is_active=True,
+                sort_order=item["sort_order"],
             )
+        )
+
+    default_tiers = [
+        ("T1", Decimal("0.00"), Decimal("999.99"), Decimal("0.1000"), 1),
+        ("T2", Decimal("1000.00"), Decimal("4999.99"), Decimal("0.1500"), 2),
+        ("T3", Decimal("5000.00"), Decimal("14999.99"), Decimal("0.2000"), 3),
+        ("T4", Decimal("15000.00"), Decimal("29999.99"), Decimal("0.2500"), 4),
+        ("T5", Decimal("30000.00"), None, Decimal("0.3000"), 5),
+    ]
+    for code, min_amount, max_amount, rate, sort_order in default_tiers:
+        exists = db.query(CommissionTierConfig).filter(CommissionTierConfig.tier_code == code).first()
+        if exists:
+            continue
+        db.add(
+            CommissionTierConfig(
+                tier_code=code,
+                min_amount=min_amount,
+                max_amount=max_amount,
+                commission_rate=rate,
+                sort_order=sort_order,
+            )
+        )
+
+    default_configs = {
+        "audit_mode": "false",
+        "commission_freeze_days": "7",
+        "min_withdrawal_amount": "50.00",
+        "invite_protect_days": "90",
+        "user_service_agreement": "欢迎使用喜+喜。注册或登录即表示你已阅读并同意本用户服务协议。",
+        "privacy_policy": "我们仅在婚恋匹配、实名审核与红娘服务所必需的范围内处理你的个人信息。",
+    }
+    for key, value in default_configs.items():
+        if not db.query(SystemConfig).filter(SystemConfig.key == key).first():
+            set_config_value(db, key, value)
+
     db.commit()
 
 
 def seed_demo_data(db: Session) -> None:
-    """灌入开发演示数据（单身嘉宾 + 认证红娘），便于直接体验一期全流程。"""
+    """灌入同城演示嘉宾与认证红娘，便于直接体验一期全流程。"""
     ensure_base_seed(db)
-
+    now = utc_now()
     demo_users = [
         {
             "phone": "13900000001",
@@ -111,7 +201,8 @@ def seed_demo_data(db: Session) -> None:
             "income_range": "20-30万",
             "housing_status": "已购房",
             "car_status": "已购车",
-            "bio": "喜欢摄影、爬山和做手冲咖啡，期待遇见情绪稳定、三观合拍的另一半。",
+            "bio": LIN_BIO,
+            "photos": ["/uploads/photos/lin_1.jpg", "/uploads/photos/lin_2.jpg"],
             "pref_age_min": 27,
             "pref_age_max": 36,
             "pref_height_min": 173,
@@ -205,7 +296,7 @@ def seed_demo_data(db: Session) -> None:
             "pref_height_min": 165,
             "pref_city": "杭州",
             "pref_education": "本科",
-            "pref_desc": "欢迎单身朋友联系牵线～",
+            "pref_desc": "欢迎单身朋友联系牵线。",
             "verified": True,
             "is_demo_matchmaker": True,
         },
@@ -219,6 +310,8 @@ def seed_demo_data(db: Session) -> None:
                 password_hash=hash_password("Demo@123456"),
                 role="user",
                 status="active",
+                bonus_match_quota=3,
+                agreed_terms_at=now,
             )
             db.add(user)
             db.flush()
@@ -236,6 +329,7 @@ def seed_demo_data(db: Session) -> None:
                 housing_status=item["housing_status"],
                 car_status=item["car_status"],
                 bio=item["bio"],
+                photos_json=json.dumps(item.get("photos") or [], ensure_ascii=False),
                 pref_age_min=item["pref_age_min"],
                 pref_age_max=item["pref_age_max"],
                 pref_height_min=item["pref_height_min"],
@@ -256,19 +350,21 @@ def seed_demo_data(db: Session) -> None:
                         user_id=user.id,
                         invite_code="XX888888",
                         level=1,
-                        commission_rate=Decimal("0.2000"),
+                        commission_rate=Decimal("0.1000"),
                         status="approved",
                         real_name="王红梅",
                         wechat_id="hongniang_wang",
                         city="杭州",
                         intro="专注杭州本地优质单身牵线服务",
-                        approved_at=utc_now(),
+                        approved_at=now,
                     )
                 )
     db.commit()
 
 
 if __name__ == "__main__":
+    import app.models  # noqa: F401
+
     Base.metadata.create_all(bind=engine)
     session = SessionLocal()
     try:

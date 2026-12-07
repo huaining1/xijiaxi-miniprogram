@@ -104,5 +104,8 @@ class ChatConnectionManager:
     def online_count(self) -> int:
         return len(self._connections)
 
+    def is_online(self, user_id: int) -> bool:
+        return bool(self._connections.get(user_id))
+
 
 ws_manager = ChatConnectionManager()

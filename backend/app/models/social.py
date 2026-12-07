@@ -40,6 +40,9 @@ class Conversation(Base):
     last_message_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True, nullable=False)
     user_a_unread: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     user_b_unread: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="active", index=True, nullable=False)
+    initiator_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    initiator_msg_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
 
 
@@ -69,6 +72,18 @@ class Notification(Base):
     related_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True, nullable=False)
+
+
+class UserSubscribeQuota(Base):
+    __tablename__ = "user_subscribe_quotas"
+    __table_args__ = (UniqueConstraint("user_id", "template_type", name="uq_user_subscribe_template"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    template_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    remaining_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_pushed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
 
 
 class UserRelation(Base):

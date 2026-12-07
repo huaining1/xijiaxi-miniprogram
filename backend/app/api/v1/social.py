@@ -1,5 +1,4 @@
 import json
-from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, or_
@@ -7,15 +6,15 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
-from app.core.external import check_text_safety
+from app.core.external import msg_sec_check
 from app.core.security import utc_now
 from app.models.social import (
-    ChatMessage,
     Conversation,
     MatchRequest,
     Notification,
     UserRelation,
     UserReport,
+    UserSubscribeQuota,
 )
 from app.models.user import User, UserProfile
 from app.schemas import (
@@ -23,28 +22,56 @@ from app.schemas import (
     MatchCreateRequest,
     MatchRespondRequest,
     ReportCreateRequest,
+    SubscribeQuotaRequest,
 )
 from app.services.chat import (
+    find_conversation,
     get_or_create_conversation,
     mark_conversation_read,
     send_chat_message,
     serialize_message,
 )
 from app.services.common import (
+    assert_match_eligible,
+    assert_target_eligible,
     create_notification,
     is_blocked_between,
-    is_vip_active,
     serialize_profile,
 )
+from app.services.quota import consume_match_quota, get_quota_snapshot
+from app.services.subscribe import add_subscribe_quota, list_subscribe_quotas
 from app.ws.manager import ws_manager
 
 router = APIRouter(tags=["A-10/A-11/A-13/A-17 牵线、聊天、消息与关系"])
 
-FREE_DAILY_MATCH_LIMIT = 3
-VIP_DAILY_MATCH_LIMIT = 30
+
+def _restore_conversation_status(db: Session, conv: Conversation) -> None:
+    match = (
+        db.query(MatchRequest)
+        .filter(
+            or_(
+                (MatchRequest.from_user_id == conv.user_a_id) & (MatchRequest.to_user_id == conv.user_b_id),
+                (MatchRequest.from_user_id == conv.user_b_id) & (MatchRequest.to_user_id == conv.user_a_id),
+            )
+        )
+        .order_by(MatchRequest.id.desc())
+        .first()
+    )
+    if match and match.status == "accepted":
+        conv.status = "active"
+    elif match and match.status == "rejected":
+        conv.status = "rejected"
+    elif match and match.status == "pending":
+        conv.status = "pending_reply"
+    else:
+        conv.status = "active"
 
 
-# ---------- A-10 牵线发起 ----------
+@router.get("/matches/quota")
+def get_match_quota(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return get_quota_snapshot(db, current_user)
+
+
 @router.post("/matches/request")
 async def create_match_request(
     payload: MatchCreateRequest,
@@ -60,7 +87,11 @@ async def create_match_request(
     if is_blocked_between(db, current_user.id, target.id):
         raise HTTPException(status_code=403, detail="因拉黑关系，无法发起牵线")
 
-    safety = check_text_safety(payload.greeting)
+    assert_match_eligible(db, current_user)
+    assert_target_eligible(db, target)
+
+    greeting = payload.greeting.strip()
+    safety = msg_sec_check(greeting)
     if not safety.passed:
         raise HTTPException(status_code=400, detail=f"打招呼内容不合规：{safety.reason}")
 
@@ -76,28 +107,36 @@ async def create_match_request(
     if existing_pending:
         raise HTTPException(status_code=400, detail="已向对方发起过牵线或已牵线成功")
 
-    today_start = datetime.combine(utc_now().date(), datetime.min.time())
-    today_count = (
-        db.query(func.count(MatchRequest.id))
-        .filter(MatchRequest.from_user_id == current_user.id, MatchRequest.created_at >= today_start)
-        .scalar()
-        or 0
+    conv, created = get_or_create_conversation(
+        db,
+        current_user.id,
+        target.id,
+        initiator_id=current_user.id,
+        status="pending_reply",
     )
-    limit = VIP_DAILY_MATCH_LIMIT if is_vip_active(current_user) else FREE_DAILY_MATCH_LIMIT
-    if today_count >= limit:
-        raise HTTPException(
-            status_code=403,
-            detail=f"今日牵线次数已达上限（{limit}次），开通 VIP 可享每日 {VIP_DAILY_MATCH_LIMIT} 次牵线特权",
-        )
+    if not created:
+        if conv.status in ("pending_reply", "active"):
+            raise HTTPException(status_code=400, detail="已向对方发起过牵线或已在畅聊中")
+        if conv.status == "blocked":
+            raise HTTPException(status_code=403, detail="因拉黑关系，无法发起牵线")
+        conv.status = "pending_reply"
+        conv.initiator_id = current_user.id
+        conv.initiator_msg_count = 0
+    else:
+        conv.status = "pending_reply"
+        conv.initiator_id = current_user.id
+        conv.initiator_msg_count = 0
 
+    log = consume_match_quota(db, current_user)
     req = MatchRequest(
         from_user_id=current_user.id,
         to_user_id=target.id,
-        greeting=payload.greeting.strip(),
+        greeting=greeting,
         status="pending",
     )
     db.add(req)
     db.flush()
+    log.match_request_id = req.id
 
     my_profile = db.query(UserProfile).filter(UserProfile.user_id == current_user.id).first()
     sender_name = my_profile.nickname if my_profile else f"用户{current_user.id}"
@@ -106,17 +145,28 @@ async def create_match_request(
         user_id=target.id,
         category="match",
         title="收到新的牵线申请",
-        content=f"「{sender_name}」向您发起了牵线：{req.greeting}",
+        content=f"「{sender_name}」向您发起了牵线：{greeting}",
         related_id=req.id,
     )
-    db.commit()
-    db.refresh(req)
 
+    msg = await send_chat_message(
+        db=db,
+        conversation_id=conv.id,
+        sender_id=current_user.id,
+        msg_type="text",
+        content=greeting,
+    )
+    db.refresh(conv)
     await ws_manager.send_to_user(
         target.id,
         {
             "type": "match_request",
-            "data": {"id": req.id, "from_user_id": current_user.id, "greeting": req.greeting},
+            "data": {
+                "id": req.id,
+                "from_user_id": current_user.id,
+                "greeting": greeting,
+                "conversation_id": conv.id,
+            },
         },
     )
     return {
@@ -124,11 +174,15 @@ async def create_match_request(
         "to_user_id": req.to_user_id,
         "status": req.status,
         "greeting": req.greeting,
+        "conversation_id": conv.id,
+        "conversation_status": conv.status,
+        "initiator_msg_count": conv.initiator_msg_count,
+        "message_id": msg.id,
         "created_at": req.created_at.isoformat(),
     }
 
 
-def _enrich_match_requests(db: Session, rows: list[MatchRequest], peer_attr: str) -> list[dict]:
+def _enrich_match_requests(db: Session, rows: list[MatchRequest], peer_attr: str, viewer: User) -> list[dict]:
     peer_ids = {getattr(r, peer_attr) for r in rows}
     users = {u.id: u for u in db.query(User).filter(User.id.in_(peer_ids)).all()} if peer_ids else {}
     profiles = (
@@ -137,18 +191,21 @@ def _enrich_match_requests(db: Session, rows: list[MatchRequest], peer_attr: str
         else {}
     )
     items = []
-    for r in rows:
-        pid = getattr(r, peer_attr)
-        peer_profile = serialize_profile(users[pid], profiles[pid]) if pid in users and pid in profiles else None
+    for row in rows:
+        pid = getattr(row, peer_attr)
+        peer_profile = serialize_profile(users[pid], profiles[pid], viewer=viewer) if pid in users and pid in profiles else None
+        conv = find_conversation(db, row.from_user_id, row.to_user_id)
         items.append(
             {
-                "id": r.id,
-                "from_user_id": r.from_user_id,
-                "to_user_id": r.to_user_id,
-                "greeting": r.greeting,
-                "status": r.status,
-                "created_at": r.created_at.isoformat(),
-                "handled_at": r.handled_at.isoformat() if r.handled_at else None,
+                "id": row.id,
+                "from_user_id": row.from_user_id,
+                "to_user_id": row.to_user_id,
+                "greeting": row.greeting,
+                "status": row.status,
+                "created_at": row.created_at.isoformat(),
+                "handled_at": row.handled_at.isoformat() if row.handled_at else None,
+                "conversation_id": conv.id if conv else None,
+                "conversation_status": conv.status if conv else None,
                 "peer": peer_profile,
             }
         )
@@ -164,7 +221,7 @@ def list_received_matches(current_user: User = Depends(get_current_user), db: Se
         .limit(50)
         .all()
     )
-    return {"items": _enrich_match_requests(db, rows, "from_user_id")}
+    return {"items": _enrich_match_requests(db, rows, "from_user_id", current_user)}
 
 
 @router.get("/matches/sent")
@@ -176,7 +233,7 @@ def list_sent_matches(current_user: User = Depends(get_current_user), db: Sessio
         .limit(50)
         .all()
     )
-    return {"items": _enrich_match_requests(db, rows, "to_user_id")}
+    return {"items": _enrich_match_requests(db, rows, "to_user_id", current_user)}
 
 
 @router.post("/matches/{match_id}/respond")
@@ -192,62 +249,68 @@ async def respond_match_request(
     if req.status != "pending":
         raise HTTPException(status_code=400, detail="该牵线已处理")
 
+    assert_match_eligible(db, current_user)
     req.handled_at = utc_now()
-    conversation_id = None
+    conv = find_conversation(db, req.from_user_id, req.to_user_id)
 
     if payload.action == "accept":
-        req.status = "accepted"
-        conv, created = get_or_create_conversation(db, req.from_user_id, req.to_user_id)
-        conversation_id = conv.id
-        if created:
-            sys_msg = ChatMessage(
-                conversation_id=conv.id,
-                sender_id=req.from_user_id,
-                receiver_id=req.to_user_id,
-                msg_type="system",
-                content="牵线成功！双方已建立沟通会话，开始聊聊吧～",
-                is_read=True,
+        if conv is None:
+            conv, _created = get_or_create_conversation(
+                db,
+                req.from_user_id,
+                req.to_user_id,
+                initiator_id=req.from_user_id,
+                status="active",
             )
-            db.add(sys_msg)
-            conv.last_message_preview = sys_msg.content
-            conv.last_message_at = utc_now()
+        conv.status = "active"
+        req.status = "accepted"
         create_notification(
             db,
             user_id=req.from_user_id,
             category="match",
             title="牵线已同意",
-            content="对方已同意您的牵线申请，快去消息中心开启对话吧！",
+            content="对方已同意您的牵线申请，现在可以免费畅聊。",
             related_id=conv.id,
         )
-    else:
-        req.status = "rejected"
-        create_notification(
-            db,
-            user_id=req.from_user_id,
-            category="match",
-            title="牵线结果通知",
-            content="对方暂未接受此次牵线，继续去发现更多有缘人吧。",
-            related_id=req.id,
+        await send_chat_message(
+            db=db,
+            conversation_id=conv.id,
+            sender_id=current_user.id,
+            msg_type="text",
+            content="我同意了你的牵线，我们开始聊天吧～",
         )
+        db.refresh(conv)
+        return {"id": req.id, "status": req.status, "conversation_id": conv.id, "conversation_status": conv.status}
 
+    req.status = "rejected"
+    if conv:
+        conv.status = "rejected"
+    create_notification(
+        db,
+        user_id=req.from_user_id,
+        category="match",
+        title="牵线结果通知",
+        content="对方暂未接受此次牵线，继续去发现更多有缘人吧。",
+        related_id=req.id,
+    )
     db.commit()
-    return {"id": req.id, "status": req.status, "conversation_id": conversation_id}
+    return {
+        "id": req.id,
+        "status": req.status,
+        "conversation_id": conv.id if conv else None,
+        "conversation_status": conv.status if conv else None,
+    }
 
 
-# ---------- A-11 文字聊天 REST（配合 /ws/chat 实时推送） ----------
 @router.get("/chat/conversations")
 def list_conversations(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     convs = (
         db.query(Conversation)
-        .filter(
-            or_(Conversation.user_a_id == current_user.id, Conversation.user_b_id == current_user.id)
-        )
+        .filter(or_(Conversation.user_a_id == current_user.id, Conversation.user_b_id == current_user.id))
         .order_by(Conversation.last_message_at.desc())
         .all()
     )
-    peer_ids = [
-        c.user_b_id if c.user_a_id == current_user.id else c.user_a_id for c in convs
-    ]
+    peer_ids = [c.user_b_id if c.user_a_id == current_user.id else c.user_a_id for c in convs]
     users = {u.id: u for u in db.query(User).filter(User.id.in_(peer_ids)).all()} if peer_ids else {}
     profiles = (
         {p.user_id: p for p in db.query(UserProfile).filter(UserProfile.user_id.in_(peer_ids)).all()}
@@ -255,17 +318,20 @@ def list_conversations(current_user: User = Depends(get_current_user), db: Sessi
         else {}
     )
     items = []
-    for c in convs:
-        pid = c.user_b_id if c.user_a_id == current_user.id else c.user_a_id
-        unread = c.user_a_unread if c.user_a_id == current_user.id else c.user_b_unread
-        peer = serialize_profile(users[pid], profiles[pid]) if pid in users and pid in profiles else None
+    for conv in convs:
+        pid = conv.user_b_id if conv.user_a_id == current_user.id else conv.user_a_id
+        unread = conv.user_a_unread if conv.user_a_id == current_user.id else conv.user_b_unread
+        peer = serialize_profile(users[pid], profiles[pid], viewer=current_user) if pid in users and pid in profiles else None
         items.append(
             {
-                "id": c.id,
+                "id": conv.id,
                 "peer_user_id": pid,
                 "peer": peer,
-                "last_message_preview": c.last_message_preview,
-                "last_message_at": c.last_message_at.isoformat(),
+                "status": conv.status,
+                "initiator_id": conv.initiator_id,
+                "initiator_msg_count": conv.initiator_msg_count,
+                "last_message_preview": conv.last_message_preview,
+                "last_message_at": conv.last_message_at.isoformat(),
                 "unread_count": unread,
             }
         )
@@ -284,12 +350,14 @@ def get_conversation_messages(
     if not conv or current_user.id not in (conv.user_a_id, conv.user_b_id):
         raise HTTPException(status_code=404, detail="会话不存在或无权访问")
 
+    from app.models.social import ChatMessage
+
     query = db.query(ChatMessage).filter(ChatMessage.conversation_id == conversation_id)
     if after_id > 0:
         rows = query.filter(ChatMessage.id > after_id).order_by(ChatMessage.id.asc()).limit(limit).all()
     else:
         rows = list(reversed(query.order_by(ChatMessage.id.desc()).limit(limit).all()))
-    return {"items": [serialize_message(m) for m in rows]}
+    return {"conversation_status": conv.status, "items": [serialize_message(m) for m in rows]}
 
 
 @router.post("/chat/conversations/{conversation_id}/messages")
@@ -319,7 +387,6 @@ async def read_conversation(
     return {"marked_count": updated}
 
 
-# ---------- A-13 消息中心 ----------
 @router.get("/notifications")
 def list_notifications(
     category: str | None = None,
@@ -357,6 +424,32 @@ def read_all_notifications(current_user: User = Depends(get_current_user), db: S
     return {"marked_count": updated}
 
 
+def _quota_payload(row: UserSubscribeQuota) -> dict:
+    return {
+        "template_type": row.template_type,
+        "remaining_count": row.remaining_count,
+        "last_pushed_at": row.last_pushed_at.isoformat() if row.last_pushed_at else None,
+    }
+
+
+@router.get("/notifications/subscribe-quota")
+def get_subscribe_quota(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = list_subscribe_quotas(db, current_user.id)
+    return {"items": [_quota_payload(row) for row in rows]}
+
+
+@router.post("/notifications/subscribe-quota")
+def grant_subscribe_quota(
+    payload: SubscribeQuotaRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    row = add_subscribe_quota(db, current_user.id, payload.template_type.strip(), payload.count)
+    db.commit()
+    db.refresh(row)
+    return _quota_payload(row)
+
+
 @router.get("/messages/summary")
 def get_message_summary(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     unread_a = (
@@ -392,7 +485,6 @@ def get_message_summary(current_user: User = Depends(get_current_user), db: Sess
     }
 
 
-# ---------- A-17 关注、拉黑与举报 ----------
 @router.post("/relations/follow/{target_user_id}")
 def follow_user(
     target_user_id: int,
@@ -442,7 +534,7 @@ def list_following(current_user: User = Depends(get_current_user), db: Session =
         .filter(UserRelation.user_id == current_user.id, UserRelation.relation_type == "follow")
         .all()
     )
-    return {"items": [serialize_profile(u, p) for u, p in rows]}
+    return {"items": [serialize_profile(u, p, viewer=current_user) for u, p in rows]}
 
 
 @router.post("/relations/block/{target_user_id}")
@@ -464,13 +556,15 @@ def block_user(
     )
     if not exists:
         db.add(UserRelation(user_id=current_user.id, target_user_id=target_user_id, relation_type="block"))
-        # 拉黑时自动取消关注
         db.query(UserRelation).filter(
             UserRelation.user_id == current_user.id,
             UserRelation.target_user_id == target_user_id,
             UserRelation.relation_type == "follow",
         ).delete()
-        db.commit()
+    conv = find_conversation(db, current_user.id, target_user_id)
+    if conv:
+        conv.status = "blocked"
+    db.commit()
     return {"status": "blocked"}
 
 
@@ -484,7 +578,11 @@ def unblock_user(
         UserRelation.user_id == current_user.id,
         UserRelation.target_user_id == target_user_id,
         UserRelation.relation_type == "block",
-    ).delete()
+    ).delete(synchronize_session=False)
+    db.flush()
+    conv = find_conversation(db, current_user.id, target_user_id)
+    if conv and conv.status == "blocked" and not is_blocked_between(db, current_user.id, target_user_id):
+        _restore_conversation_status(db, conv)
     db.commit()
     return {"status": "unblocked"}
 
@@ -498,7 +596,7 @@ def list_blocked(current_user: User = Depends(get_current_user), db: Session = D
         .filter(UserRelation.user_id == current_user.id, UserRelation.relation_type == "block")
         .all()
     )
-    return {"items": [serialize_profile(u, p) for u, p in rows]}
+    return {"items": [serialize_profile(u, p, viewer=current_user) for u, p in rows]}
 
 
 @router.post("/reports")
