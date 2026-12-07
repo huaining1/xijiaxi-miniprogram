@@ -27,3 +27,13 @@ unpackage/
 Thumbs.db
 .vscode/
 .idea/
+
+# 生产密钥与运行数据
+.env.prod
+volumes/
+
+# 网关证书私钥。deploy/ssl/.gitkeep 仍可入库
+deploy/ssl/*.pem
+deploy/ssl/*.key
+deploy/ssl/*.crt
+deploy/ssl/*.cer
