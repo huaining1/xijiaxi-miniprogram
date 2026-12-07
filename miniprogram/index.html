@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <script>
+      ;(function () {
+        var path = (location.pathname || '/').replace(/\/+$/, '') || '/'
+        var isPromo = path === '/promo' || path.slice(-6) === '/promo'
+        if (!isPromo) return
+        if ((location.hash || '').indexOf('pages/promo/h5') !== -1) return
+        var search = location.search || ''
+        var base = path.slice(0, path.length - 6) || '/'
+        if (base.charAt(base.length - 1) !== '/') base += '/'
+        location.replace(location.origin + base + '#/pages/promo/h5' + search)
+      })()
+    </script>
+    <script>
+      var coverSupport =
+        'CSS' in window &&
+        typeof CSS.supports === 'function' &&
+        (CSS.supports('top: env(a)') || CSS.supports('top: constant(a)'))
+      document.write(
+        '<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0' +
+          (coverSupport ? ', viewport-fit=cover' : '') +
+          '" />',
+      )
+    </script>
+    <title>喜+喜</title>
+    <!--preload-links-->
+    <!--app-context-->
+  </head>
+  <body>
+    <div id="app"><!--app-html--></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

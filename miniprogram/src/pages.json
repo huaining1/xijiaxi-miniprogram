@@ -1,0 +1,132 @@
+{
+  "pages": [
+    {
+      "path": "pages/discovery/index",
+      "style": {
+        "navigationBarTitleText": "发现",
+        "enablePullDownRefresh": true,
+        "backgroundTextStyle": "dark"
+      }
+    },
+    {
+      "path": "pages/message/index",
+      "style": {
+        "navigationBarTitleText": "消息",
+        "enablePullDownRefresh": true,
+        "backgroundTextStyle": "dark"
+      }
+    },
+    {
+      "path": "pages/matchmaker/index",
+      "style": {
+        "navigationBarTitleText": "红娘",
+        "enablePullDownRefresh": true,
+        "backgroundTextStyle": "dark"
+      }
+    },
+    {
+      "path": "pages/mine/index",
+      "style": {
+        "navigationBarTitleText": "我的",
+        "enablePullDownRefresh": true,
+        "backgroundTextStyle": "dark"
+      }
+    },
+    {
+      "path": "pages/user/detail",
+      "style": {
+        "navigationBarTitleText": "嘉宾主页"
+      }
+    },
+    {
+      "path": "pages/chat/room",
+      "style": {
+        "navigationBarTitleText": "聊天",
+        "disableScroll": true
+      }
+    },
+    {
+      "path": "pages/auth/login",
+      "style": {
+        "navigationBarTitleText": "登录"
+      }
+    },
+    {
+      "path": "pages/profile/edit",
+      "style": {
+        "navigationBarTitleText": "编辑资料"
+      }
+    },
+    {
+      "path": "pages/profile/realname",
+      "style": {
+        "navigationBarTitleText": "实名认证"
+      }
+    },
+    {
+      "path": "pages/store/index",
+      "style": {
+        "navigationBarTitleText": "会员与次卡"
+      }
+    },
+    {
+      "path": "pages/mine/relations",
+      "style": {
+        "navigationBarTitleText": "关注与黑名单"
+      }
+    },
+    {
+      "path": "pages/mine/settings",
+      "style": {
+        "navigationBarTitleText": "设置"
+      }
+    },
+    {
+      "path": "pages/promo/h5",
+      "style": {
+        "navigationStyle": "custom",
+        "navigationBarTitleText": "喜+喜"
+      }
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "喜+喜",
+    "navigationBarBackgroundColor": "#fff7f5",
+    "backgroundColor": "#fff7f5",
+    "backgroundTextStyle": "dark",
+    "onReachBottomDistance": 80
+  },
+  "tabBar": {
+    "color": "#a8908a",
+    "selectedColor": "#e11d48",
+    "backgroundColor": "#fffdfb",
+    "borderStyle": "white",
+    "list": [
+      {
+        "pagePath": "pages/discovery/index",
+        "text": "发现",
+        "iconPath": "static/tab/discovery.png",
+        "selectedIconPath": "static/tab/discovery-on.png"
+      },
+      {
+        "pagePath": "pages/message/index",
+        "text": "消息",
+        "iconPath": "static/tab/message.png",
+        "selectedIconPath": "static/tab/message-on.png"
+      },
+      {
+        "pagePath": "pages/matchmaker/index",
+        "text": "红娘",
+        "iconPath": "static/tab/matchmaker.png",
+        "selectedIconPath": "static/tab/matchmaker-on.png"
+      },
+      {
+        "pagePath": "pages/mine/index",
+        "text": "我的",
+        "iconPath": "static/tab/mine.png",
+        "selectedIconPath": "static/tab/mine-on.png"
+      }
+    ]
+  }
+}
